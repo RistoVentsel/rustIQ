@@ -141,26 +141,29 @@ public sealed class ServerRepository(RustIqDbContext dbContext) : IServerReposit
         var windowStartUtc = now.AddDays(-rankingWindowDays);
         var recentOnlineCutoffUtc = now.AddHours(-recentOnlineWindowHours);
 
-        var preferredServerIds = dbContext.Servers
+        // Step 1: load the servers that may be ranked. Removing duplicates is done in C#, not in SQL:
+        // in SQL, PostgreSQL searched the whole servers table again for every address, which took
+        // longer than the 30 s database timeout, so the ranking was never saved.
+        var candidates = await dbContext.Servers
             .AsNoTracking()
             .Where(server =>
                 server.MaxPlayers >= minimumMaxPlayers
                 && server.Name != null
                 && server.Name != string.Empty
                 && (server.LastSeenAtUtc != null && server.LastSeenAtUtc >= recentOnlineCutoffUtc))
-            .GroupBy(server => new
-            {
-                Host = server.Host.Trim().ToLower(),
-                server.QueryPort
-            })
-            .Select(group => group
-                .OrderByDescending(server => server.BattleMetricsServerId != null)
-                .ThenByDescending(server => server.PlayerCountSource == ServerPlayerCountSource.BattleMetrics)
-                .ThenByDescending(server => server.LastPlayerCountUpdatedAtUtc ?? server.UpdatedAtUtc)
-                .ThenBy(server => server.Id)
-                .Select(server => server.Id)
-                .First());
+            .Select(server => new RankingCandidate(
+                server.Id,
+                server.Host,
+                server.QueryPort,
+                server.BattleMetricsServerId != null,
+                server.PlayerCountSource == ServerPlayerCountSource.BattleMetrics,
+                server.LastPlayerCountUpdatedAtUtc ?? server.UpdatedAtUtc))
+            .ToListAsync(cancellationToken);
 
+        // Step 2: keep one server per address.
+        var preferredServerIds = PickOneServerPerAddress(candidates);
+
+        // Step 3: rank those servers by their average player count over the window.
         var rankedServers = await dbContext.ServerSnapshots
             .AsNoTracking()
             .Where(snapshot =>
@@ -205,17 +208,48 @@ public sealed class ServerRepository(RustIqDbContext dbContext) : IServerReposit
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         await dbContext.ServerRankings.ExecuteDeleteAsync(cancellationToken);
-
-        if (nextRankings.Length > 0)
-        {
-            dbContext.ServerRankings.AddRange(nextRankings);
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-
+        dbContext.ServerRankings.AddRange(nextRankings);
+        await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return nextRankings.Length;
     }
+
+    /// <summary>
+    /// The same game server can be stored more than once, for example when it was found both through
+    /// Steam and through BattleMetrics. Such rows share an address (host and query port). This method
+    /// keeps one row per address, so a server cannot take two places in the ranking.
+    /// </summary>
+    public static Guid[] PickOneServerPerAddress(IEnumerable<RankingCandidate> candidates)
+    {
+        var serversByAddress = candidates.GroupBy(candidate =>
+            (Host: candidate.Host.Trim().ToLowerInvariant(), candidate.QueryPort));
+
+        var chosenIds = new List<Guid>();
+        foreach (var serversWithSameAddress in serversByAddress)
+        {
+            // Prefer, in this order: a row linked to BattleMetrics, a row whose player count came from
+            // BattleMetrics, the most recently updated row. The id only breaks exact ties.
+            var chosen = serversWithSameAddress
+                .OrderByDescending(candidate => candidate.HasBattleMetricsServerId)
+                .ThenByDescending(candidate => candidate.PlayerCountFromBattleMetrics)
+                .ThenByDescending(candidate => candidate.PlayerCountUpdatedAtUtc)
+                .ThenBy(candidate => candidate.Id)
+                .First();
+
+            chosenIds.Add(chosen.Id);
+        }
+
+        return chosenIds.ToArray();
+    }
+
+    public sealed record RankingCandidate(
+        Guid Id,
+        string Host,
+        int QueryPort,
+        bool HasBattleMetricsServerId,
+        bool PlayerCountFromBattleMetrics,
+        DateTimeOffset PlayerCountUpdatedAtUtc);
 
     public Task<Server?> GetByIdWithMapMetadataAsync(
         Guid serverId,
