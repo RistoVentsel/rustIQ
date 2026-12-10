@@ -214,6 +214,59 @@ public sealed class ServerReadService(
         return ToMapMetadataDto(metadata);
     }
 
+    /// <summary>
+    /// Matches the servers of another site's page in one query. An address matches the game port,
+    /// the port players connect to; when several rows share it, the same row wins as in the
+    /// deduplicated list.
+    /// </summary>
+    public async Task<ServerLookupDto> LookupAsync(
+        ServerLookupRequest request,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var candidates = await serverRepository.GetLookupCandidatesAsync(
+            request.BattleMetricsIds,
+            request.Addresses.Select(address => address.Host).Distinct().ToArray(),
+            cancellationToken);
+
+        var byBattleMetricsId = new Dictionary<string, Server>();
+        foreach (var id in request.BattleMetricsIds)
+        {
+            var match = candidates.FirstOrDefault(server => server.BattleMetricsServerId == id);
+            if (match is not null)
+            {
+                byBattleMetricsId[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = match;
+            }
+        }
+
+        var byAddress = new Dictionary<string, Server>();
+        foreach (var address in request.Addresses)
+        {
+            var match = candidates
+                .Where(server => server.GamePort == address.Port
+                    && string.Equals(server.Host, address.Host, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(server => server.BattleMetricsServerId.HasValue)
+                .ThenByDescending(server => server.PlayerCountSource == ServerPlayerCountSource.BattleMetrics)
+                .ThenByDescending(server => server.LastPlayerCountUpdatedAtUtc ?? server.UpdatedAtUtc)
+                .FirstOrDefault();
+            if (match is not null)
+            {
+                byAddress[address.Key] = match;
+            }
+        }
+
+        var matchedIds = byBattleMetricsId.Values.Concat(byAddress.Values)
+            .Select(server => server.Id)
+            .Distinct()
+            .ToArray();
+        var trends = await serverRepository.GetSnapshotTrendsAsync(matchedIds, now.AddHours(-1), cancellationToken);
+        var rankings = await serverRepository.GetLatestRankingsAsync(matchedIds, cancellationToken);
+
+        return new ServerLookupDto(
+            byBattleMetricsId.ToDictionary(pair => pair.Key, pair => ToListItemDto(pair.Value, now, trends, rankings)),
+            byAddress.ToDictionary(pair => pair.Key, pair => ToListItemDto(pair.Value, now, trends, rankings)));
+    }
+
     private async Task<bool> ServerExistsAsync(
         Guid serverId,
         CancellationToken cancellationToken)

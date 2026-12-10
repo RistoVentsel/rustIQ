@@ -63,6 +63,15 @@ public interface IServerRepository
         long battleMetricsServerId,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Listed servers (status not Unknown) with one of the BattleMetrics IDs, or on one of the hosts.
+    /// Ports are matched by the caller, because one host often runs many servers.
+    /// </summary>
+    Task<IReadOnlyList<Server>> GetLookupCandidatesAsync(
+        IReadOnlyCollection<long> battleMetricsServerIds,
+        IReadOnlyCollection<string> hosts,
+        CancellationToken cancellationToken);
+
     Task<IReadOnlyList<Server>> GetServersByPlayerCountSourceAsync(
         ServerPlayerCountSource playerCountSource,
         int take,

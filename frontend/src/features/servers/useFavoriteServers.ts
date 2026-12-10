@@ -22,8 +22,14 @@ function readFavoriteServerIds() {
   }
 }
 
+// Fired on window after every change. The browser's own `storage` event reaches only other tabs,
+// so this is how a browser extension's content script on this page hears about a change at once.
+// It carries no data: listeners read the list from localStorage.
+export const favoriteServersChangedEvent = 'rustiq:favorites-changed'
+
 function writeFavoriteServerIds(serverIds: string[]) {
   window.localStorage.setItem(favoriteServersStorageKey, JSON.stringify(serverIds))
+  window.dispatchEvent(new Event(favoriteServersChangedEvent))
 }
 
 export function useFavoriteServers() {

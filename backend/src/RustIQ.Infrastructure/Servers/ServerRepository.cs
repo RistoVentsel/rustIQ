@@ -284,6 +284,29 @@ public sealed class ServerRepository(RustIqDbContext dbContext) : IServerReposit
                 cancellationToken);
     }
 
+    public async Task<IReadOnlyList<Server>> GetLookupCandidatesAsync(
+        IReadOnlyCollection<long> battleMetricsServerIds,
+        IReadOnlyCollection<string> hosts,
+        CancellationToken cancellationToken)
+    {
+        if (battleMetricsServerIds.Count == 0 && hosts.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = battleMetricsServerIds.ToArray();
+        var hostValues = hosts.ToArray();
+
+        // Both columns are indexed: BattleMetricsServerId on its own, Host as the first column of
+        // (Host, QueryPort). Hosts are compared as given, lower case, which is how IPs are stored.
+        return await dbContext.Servers
+            .AsNoTracking()
+            .Where(server => server.Status != ServerStatus.Unknown
+                && ((server.BattleMetricsServerId != null && ids.Contains(server.BattleMetricsServerId.Value))
+                    || hostValues.Contains(server.Host)))
+            .ToArrayAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Server>> GetServersByPlayerCountSourceAsync(
         ServerPlayerCountSource playerCountSource,
         int take,

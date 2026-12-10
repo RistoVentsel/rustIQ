@@ -206,6 +206,18 @@ internal sealed class InMemoryServerRepository : IServerRepository
             server.BattleMetricsServerId == battleMetricsServerId));
     }
 
+    public Task<IReadOnlyList<Server>> GetLookupCandidatesAsync(
+        IReadOnlyCollection<long> battleMetricsServerIds,
+        IReadOnlyCollection<string> hosts,
+        CancellationToken cancellationToken)
+    {
+        return Task.FromResult<IReadOnlyList<Server>>(Servers
+            .Where(server => server.Status != ServerStatus.Unknown
+                && ((server.BattleMetricsServerId is { } id && battleMetricsServerIds.Contains(id))
+                    || hosts.Contains(server.Host)))
+            .ToArray());
+    }
+
     public Task<IReadOnlyList<Server>> GetServersByPlayerCountSourceAsync(
         ServerPlayerCountSource playerCountSource,
         int take,

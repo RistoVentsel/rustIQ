@@ -91,6 +91,26 @@ public static class ServerEndpoints
         })
         .WithName("GetServerRefreshStatus");
 
+        // Matches the servers another site shows (BattleMetrics, for example) in one request:
+        // /servers/lookup?battleMetricsIds=123,456&addresses=1.2.3.4:28015
+        servers.MapGet("/lookup", async (
+            string? battleMetricsIds,
+            string? addresses,
+            ServerReadService serverReadService,
+            CancellationToken cancellationToken) =>
+        {
+            if (!ServerLookupRequest.TryParse(battleMetricsIds, addresses, out var request, out var error))
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["query"] = [error]
+                });
+            }
+
+            return Results.Ok(await serverReadService.LookupAsync(request, cancellationToken));
+        })
+        .WithName("LookupServers");
+
         servers.MapGet("/{id:guid}", async (
             Guid id,
             string? refresh,

@@ -89,8 +89,10 @@ services:
       SnapshotRetention__MaxUnreachableServerDeletesPerRun: 5000
       # The API only records its own cost and the database wide figures; the probes run in the
       # study service below, so their load does not end up in the baseline.
+      # Measurement is paused (Dec 2026). To measure again, set this to "true" and start the study
+      # service with its profile (see the study service below).
       Study__Enabled: "false"
-      Study__MeasurementEnabled: "true"
+      Study__MeasurementEnabled: "false"
       Study__MeasurementRole: api
       Study__RecordDatabaseMeasurements: "true"
     ports:
@@ -98,7 +100,10 @@ services:
 
   # Thesis measurement collector: the same image with every production worker switched off, so only
   # the study probes and BattleMetrics captures run here. No port is published.
+  # Paused: the "study" profile keeps it out of a plain `docker compose up`. To measure again:
+  #   docker compose -f docker-compose.vps.yml --profile study up -d study
   study:
+    profiles: ["study"]
     build:
       context: .
       dockerfile: backend/src/RustIQ.Api/Dockerfile
